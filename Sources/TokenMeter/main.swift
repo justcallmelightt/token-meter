@@ -48,17 +48,18 @@ private final class TokenMeterDelegate: NSObject, NSApplicationDelegate, NSWindo
     private var panelScrollView: NSScrollView?
     private var settingsWindow: NSWindow?
     private var titleTimer: Timer?
+    private var lastGaugePercents: [Int?]?
+    private var hasRenderedGauge = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         guard let button = item.button else { return }
-        button.image = NSImage(systemSymbolName: "circle.hexagongrid.fill", accessibilityDescription: "Token Meter")
-        button.image?.isTemplate = true
         button.title = " " + meter.menuTitle
         button.target = self
         button.action = #selector(togglePanel)
         statusItem = item
+        updateStatusGauge()
         limits.start()
 
         titleTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
@@ -68,7 +69,74 @@ private final class TokenMeterDelegate: NSObject, NSApplicationDelegate, NSWindo
 
     private func updateTitle() {
         statusItem?.button?.title = " " + meter.menuTitle
+        updateStatusGauge()
         if panel?.isVisible == true { fitPanelToContent() }
+    }
+
+    private func updateStatusGauge() {
+        let windows = limits.codex?.windows ?? []
+        let shortWindow = windows.first(where: {
+            $0.id.hasSuffix("-primary") || $0.title.localizedCaseInsensitiveContains("5h")
+        })
+        let longWindow = windows.first(where: {
+            $0.id.hasSuffix("-secondary") || $0.title.localizedCaseInsensitiveContains("7d")
+        })
+        let percents = [shortWindow, longWindow].map { $0.map { Int($0.usedPercent.rounded()) } }
+        guard !hasRenderedGauge || percents != lastGaugePercents else { return }
+        hasRenderedGauge = true
+        lastGaugePercents = percents
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
+            let center = NSPoint(x: rect.midX, y: rect.midY)
+            let radius: CGFloat = 7.0
+            let segments: [(start: CGFloat, end: CGFloat, percent: Int?, bright: Bool)] = [
+                (start: 264, end: 96, percent: percents[0], bright: true),
+                (start: 84, end: -84, percent: percents[1], bright: false)
+            ]
+            for segment in segments {
+                let track = NSBezierPath()
+                track.lineWidth = 1.6
+                track.lineCapStyle = .round
+                track.appendArc(withCenter: center, radius: radius, startAngle: segment.start,
+                                endAngle: segment.end, clockwise: true)
+                NSColor.tertiaryLabelColor.setStroke()
+                track.stroke()
+
+                if let percent = segment.percent, percent > 0 {
+                    let progress = NSBezierPath()
+                    progress.lineWidth = 1.6
+                    progress.lineCapStyle = .round
+                    let span = segment.start > segment.end
+                        ? segment.start - segment.end
+                        : segment.start + 360 - segment.end
+                    let sweep = span * CGFloat(min(max(percent, 0), 100)) / 100
+                    progress.appendArc(withCenter: center, radius: radius,
+                                       startAngle: segment.start, endAngle: segment.start - sweep,
+                                       clockwise: true)
+                    (segment.bright ? NSColor.labelColor : NSColor.secondaryLabelColor).setStroke()
+                    progress.stroke()
+                }
+            }
+
+            let diamondSize: CGFloat = 3.2
+            let diamond = NSBezierPath()
+            diamond.move(to: NSPoint(x: center.x, y: center.y + diamondSize))
+            diamond.line(to: NSPoint(x: center.x + diamondSize, y: center.y))
+            diamond.line(to: NSPoint(x: center.x, y: center.y - diamondSize))
+            diamond.line(to: NSPoint(x: center.x - diamondSize, y: center.y))
+            diamond.close()
+            NSColor.labelColor.setFill()
+            diamond.fill()
+            return true
+        }
+        image.isTemplate = false
+        let shortDescription = percents[0].map { "Codex five-hour limit \($0)% used" }
+            ?? "Codex five-hour limit unavailable"
+        let longDescription = percents[1].map { "Codex weekly limit \($0)% used" }
+            ?? "Codex weekly limit unavailable"
+        image.accessibilityDescription = "\(shortDescription); \(longDescription)"
+        statusItem?.button?.image = image
+        statusItem?.button?.imagePosition = .imageLeading
+        statusItem?.button?.toolTip = image.accessibilityDescription
     }
 
     @objc private func togglePanel() {
@@ -318,6 +386,11 @@ private struct MeterView: View {
     @State private var openingID = 0
 
     private var isKorean: Bool { AppLanguage.isKorean }
+    private var appVersion: String {
+        guard let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
+              version != "0.1" else { return "0.2.2" }
+        return version
+    }
 
     var body: some View {
         Group {
@@ -446,9 +519,15 @@ private struct MeterView: View {
                     .background(colorScheme == .dark ? Color(white: 0.88) : Color(white: 0.18),
                                 in: RoundedRectangle(cornerRadius: 11))
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Token Meter").font(AppFont.semibold(14))
+                    Text("Token Meter")
+                        .font(AppFont.semibold(14))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     Text(isKorean ? "로컬 Codex 사용량" : "Local Codex usage")
-                        .font(AppFont.regular(11)).foregroundStyle(.secondary)
+                    .font(AppFont.regular(11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 }
                 Spacer()
                 Button {
@@ -538,7 +617,13 @@ private struct MeterView: View {
             }
 
             HStack {
-                Text(isKorean ? "로컬 세션 \(meter.sessionCount)개" : "\(meter.sessionCount) local sessions")
+                HStack(spacing: 4) {
+                    Text("v\(appVersion)")
+                        .font(AppFont.medium(11))
+                        .foregroundStyle(.secondary)
+                    Text("·")
+                    Text(isKorean ? "로컬 세션 \(meter.sessionCount)개" : "\(meter.sessionCount) local sessions")
+                }
                 Spacer()
                 if let date = meter.lastUpdated {
                     Text(isKorean ? "업데이트 \(date, style: .time)" : "Updated \(date, style: .time)")

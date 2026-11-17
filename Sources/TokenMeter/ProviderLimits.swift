@@ -142,7 +142,7 @@ final class LimitMonitor {
                   let urlString = json["html_url"] as? String,
                   let url = URL(string: urlString) else { throw ProviderError.invalidResponse }
             let latest = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
-            let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.0"
+            let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.2"
             release = Self.isNewer(latest, than: current) ? ReleaseSnapshot(version: tag, url: url) : nil
             lastUpdateCheck = Date()
             defaults.set(lastUpdateCheck, forKey: "lastUpdateCheck.v1")
