@@ -2,6 +2,8 @@
 
 **언어 / Language:** [한국어](#한국어) · [English](#english)
 
+[변경 기록 / Changelog](./CHANGELOG.md) · [Releases](https://github.com/justcallmelightt/token-meter/releases)
+
 ## 한국어
 
 macOS 메뉴 막대에서 **로컬 Codex 세션 기록의 토큰 사용량**을 보여주는 SwiftUI 개발 초기 앱입니다.
