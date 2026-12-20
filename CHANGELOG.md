@@ -2,6 +2,26 @@
 
 [GitHub Releases](https://github.com/justcallmelightt/token-meter/releases)
 
+## Token Meter 0.3.2
+
+### 한국어
+
+- 작업 완료, 승인 요청, 작업 및 도구 오류 알림을 각각 켜고 끌 수 있습니다.
+- Activity의 활성 작업 초록색 표시를 선명하게 다듬고, Codex와 Claude Code 이름의 크기와 글꼴을 정리했습니다.
+- Overview의 제목 표기를 Today로 변경했습니다.
+- 메뉴 막대 클릭 중 패널 위치가 갱신되는 현상을 방지하고 버튼 클릭 영역을 개선했습니다.
+- Activity와 Overview 전환 시 목록 상단으로 이동합니다.
+- Universal macOS 14+ 앱입니다. Apple Developer ID 공증은 포함되지 않습니다.
+
+### English
+
+- Added individual switches for task completion, approval requests, and task or tool errors.
+- Refined the active status indicator and Codex and Claude Code typography.
+- Updated the Overview heading to Today.
+- Improved button hit areas and prevented panel repositioning during mouse clicks.
+- Reset the scroll position when switching between Activity and Overview.
+- Universal macOS 14+ app. Not notarized with an Apple Developer ID.
+
 ## Token Meter 0.3.1
 
 ### 한국어
