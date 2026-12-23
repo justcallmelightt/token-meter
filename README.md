@@ -8,7 +8,7 @@
 
 macOS 메뉴 막대에서 **로컬 Codex 세션 기록의 토큰 사용량**을 보여주는 SwiftUI 개발 초기 앱입니다.
 
-현재 브랜치와 릴리즈 태그에는 배포 문서만 보관합니다. 새 앱 소스코드는 공개하지 않습니다.
+`main` 브랜치와 릴리즈 태그에는 배포 문서만 보관합니다. 개발 소스는 `development` 브랜치에서 관리합니다.
 
 ## 설치
 
@@ -36,6 +36,24 @@ macOS 메뉴 막대에서 **로컬 Codex 세션 기록의 토큰 사용량**을 
 - Token Meter는 6시간마다 GitHub의 최신 공개 릴리즈를 확인합니다. 업데이트가 있으면 다운로드 페이지를 열 수 있으며, 설치는 직접 진행해야 합니다.
 - 패널 내용이 화면 높이보다 길면 패널 안에서 스크롤해 전체 항목을 확인할 수 있습니다.
 - 한도 수치와 갱신 시각은 이 Mac의 앱 설정에 저장됩니다. Claude Code 브리지는 한도 퍼센트와 재설정 시각, 연결 해제 시 복원할 기존 상태줄 설정·명령을 앱 지원 폴더에 저장합니다. 이 파일은 현재 사용자만 읽고 쓸 수 있게 제한합니다.
+
+### Claude Desktop 연결 (v0.3.3 이상)
+
+1. Token Meter 메뉴 막대 창의 톱니바퀴를 눌러 **Claude Code 한도**에서 메뉴 막대 표시를 켜고 연결 방식을 **Desktop**으로 선택합니다.
+2. **권한 설정**을 누릅니다.
+3. macOS 버전에 따라 다음과 같이 권한을 허용합니다.
+   - **macOS 27.3 이상:** 시스템 설정 → 개인정보 보호 및 보안 → **시스템 및 앱 보호 기능 오버라이드** → `+` → 최근 요청의 Token Meter → **앱 선택**. `+`로 Claude와 Claude Helper (Renderer)를 추가합니다. 렌더러는 파일 선택 창에서 `⌘⇧G`를 누른 후 아래 경로를 입력합니다.
+
+     ```text
+     /Applications/Claude.app/Contents/Frameworks/Claude Helper (Renderer).app
+     ```
+
+     Claude를 다른 폴더에 설치했다면 해당 경로를 사용합니다. Touch ID 또는 Mac 암호 요청을 승인하고 두 대상의 접근 허용 상태를 확인한 뒤 완료합니다. Claude에 한정된 권한이면 충분합니다. 먼저 물어보기로 설정한 경우 접근 요청이 나타날 때 승인해야 합니다.
+   - **이전 macOS:** 시스템 설정 → 개인정보 보호 및 보안 → **손쉬운 사용**에서 Token Meter를 허용합니다. 목록에 없다면 `+`로 설치한 앱을 추가합니다.
+4. Claude 앱의 Code 화면에서 사이드바 하단의 **사용량** 버튼을 눌러 5시간·주간 한도 팝업을 엽니다. Token Meter가 그 화면을 읽으면 남은 비율과 초기화 시각이 표시됩니다. 팝업을 닫으면 마지막 확인값을 유지하며, 초기화 시각이 지나면 새 데이터가 필요합니다.
+5. 권한 변경 직후에도 권한이 필요하다고 표시되면 Token Meter를 종료 후 다시 실행하고 팝업을 열어 확인합니다.
+
+CLI 사용자는 연결 방식 **CLI**를 선택하고 **연결**을 누른 뒤 Claude Code 세션에서 응답을 받으면 됩니다. 상태줄에서 한도 정보를 제공하는 구독에서만 표시됩니다.
 
 ## 개인정보 보호 및 보안
 
@@ -68,7 +86,7 @@ The app reads records from each Mac's `~/.codex/sessions/`. It shows no token co
 
 The app reads `token_count` events from `~/.codex/sessions/**/*.jsonl` and sums input and output tokens by event time. Cached input is already part of input totals and is not added again. The first scan reads recent records from each session; later scans read only appended data. Scan results are cached in local app preferences, refreshed every 30 seconds, and can be refreshed manually.
 
-The current branch and release tags contain distribution documentation only. New app source code is not published.
+The `main` branch and release tags contain distribution documentation only. Development source is maintained on the `development` branch.
 
 When the menu bar panel opens, Token Meter compares the last displayed value with the latest value and rolls changed digits to the new count. This also works after quitting and reopening the app, and while the panel remains open. Reduce Motion switches the rolling animation to a short fade. The app stores the last viewed count and scan cache locally and does not modify Codex session files.
 
@@ -85,6 +103,24 @@ Use the gear button in the menu bar panel to control Codex and Claude Code limit
 - Token Meter checks GitHub's latest published release every six hours. If a newer version is available, you can open its download page and install it manually.
 - If the panel is taller than the available screen space, scroll inside it to reach all items.
 - Limit values and update times are stored in this Mac's app preferences. The Claude Code bridge stores limit percentages and reset times, plus the previous status line configuration and command needed for restoration, in the app support folder with user-only file permissions.
+
+### Connect Claude Desktop (v0.3.3 or later)
+
+1. Open Token Meter Settings using the menu bar panel's gear. Under **Claude Code limits**, enable the panel display and choose **Desktop** as the connection method.
+2. Select **Set up access**.
+3. Grant access according to the macOS version.
+   - **macOS 27.3 or later:** System Settings → Privacy & Security → **System & App Protection Override** → `+` → Token Meter under recent requests → **Choose Apps**. Add Claude and Claude Helper (Renderer) using `+`. In the file picker, press `⌘⇧G` and enter the helper path below.
+
+     ```text
+     /Applications/Claude.app/Contents/Frameworks/Claude Helper (Renderer).app
+     ```
+
+     If Claude is installed elsewhere, adjust the path. Authenticate with Touch ID or your Mac password, verify that access to both targets is allowed, and select Done. Access scoped to Claude is sufficient. If Ask First is selected, approve the access request when it appears.
+   - **Earlier macOS:** System Settings → Privacy & Security → **Accessibility**. Allow Token Meter, or add the installed app using `+` if missing.
+4. In Claude's Code view, open **Usage** at the bottom of the sidebar to show the five-hour and weekly limits. Token Meter reads the displayed remaining allowance and reset time. Closing the popup preserves the last reading; after its reset time, fresh data is required.
+5. If the permission notice persists after changing access, quit and reopen Token Meter, then open the Claude usage popup again.
+
+CLI users can choose **CLI**, select **Connect**, and receive a response in a Claude Code session. Limits appear for subscriptions that provide the status line data.
 
 ## Privacy and Security
 
