@@ -5,6 +5,13 @@ import Foundation
 /// Reads the usage popover of the running Claude desktop application, with user-granted Accessibility access.
 enum ClaudeDesktopLimits {
     private static let claudeBundleID = "com.anthropic.claudefordesktop"
+    private static let rendererBundleID = "com.anthropic.claudefordesktop.helper"
+
+    private static var targetBundleIDs: [String] {
+        guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: claudeBundleID),
+              FileManager.default.fileExists(atPath: appURL.appendingPathComponent("Contents/Frameworks/Claude Helper (Renderer).app").path) else { return [claudeBundleID] }
+        return [claudeBundleID, rendererBundleID]
+    }
 
     static var hasTargetedPermissions: Bool {
         if #available(macOS 27.3, *) { return true }
@@ -20,7 +27,7 @@ enum ClaudeDesktopLimits {
         if hasTargetedPermissions {
             // The public option was introduced in macOS 27.3; the build SDK
             // may be older. Use the verified CFString value at runtime.
-            options["AXTrustedCheckOptionTargetBundleIdentifier"] = claudeBundleID
+            options["AXTrustedCheckOptionTargetBundleIdentifier"] = targetBundleIDs
         }
         return AXIsProcessTrustedWithOptions(options as CFDictionary)
     }

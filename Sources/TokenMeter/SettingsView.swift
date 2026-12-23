@@ -197,7 +197,7 @@ struct TokenMeterSettingsView: View {
                             Text(limits.claudeDesktopHasAccess
                                  ? (isKorean ? "Claude 사이드바의 사용량을 열면 갱신됩니다." : "Open the usage panel in Claude to refresh.")
                                  : (ClaudeDesktopLimits.hasTargetedPermissions
-                                    ? (isKorean ? "시스템 및 앱 보호 기능 오버라이드에서 + → Token Meter → 앱 선택 → Claude만 허용하세요." : "In System & App Protection Override, choose + → Token Meter → Choose Apps → Claude only.")
+                                    ? (isKorean ? "시스템 및 앱 보호 기능 오버라이드에서 Token Meter에 Claude와 Claude Helper (Renderer)를 허용하세요." : "In System & App Protection Override, allow Claude and Claude Helper (Renderer) for Token Meter.")
                                     : (isKorean ? "시스템 설정의 손쉬운 사용에서 Token Meter를 허용하세요." : "Allow Token Meter in Accessibility settings.")))
                                 .font(.caption).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
