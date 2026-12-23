@@ -44,6 +44,8 @@ final class LimitMonitor {
     var isCheckingCodex = false
     var claudeBridgeInstalled = false
     var claudeDesktopSnapshot: LimitSnapshot?
+    var claudeDesktopHasAccess = false
+    var claudeDesktopLive = false
     var displayedClaude: LimitSnapshot? {
         defaults.bool(forKey: LimitPreference.claudeDesktop) ? claudeDesktopSnapshot : claude
     }
@@ -101,12 +103,19 @@ final class LimitMonitor {
     func refreshClaudeDesktop() async {
         guard defaults.bool(forKey: LimitPreference.claudeDesktop), enabled(LimitPreference.claude) else {
             claudeDesktopSnapshot = nil
+            claudeDesktopLive = false
             return
         }
-        if let snapshot = await Task.detached(priority: .utility, operation: { ClaudeDesktopLimits.read() }).value,
-           defaults.bool(forKey: LimitPreference.claudeDesktop) {
-            claudeDesktopSnapshot = snapshot
+        claudeDesktopHasAccess = ClaudeDesktopLimits.hasAccess
+        guard claudeDesktopHasAccess else {
+            claudeDesktopSnapshot = nil
+            claudeDesktopLive = false
+            return
         }
+        let snapshot = await Task.detached(priority: .utility, operation: { ClaudeDesktopLimits.read() }).value
+        guard defaults.bool(forKey: LimitPreference.claudeDesktop) else { return }
+        claudeDesktopLive = snapshot != nil
+        if let snapshot { claudeDesktopSnapshot = snapshot }
     }
 
     func refreshCodex() async {

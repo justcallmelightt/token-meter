@@ -4,6 +4,8 @@ import Foundation
 
 /// Reads the usage popover of the running Claude desktop application, with user-granted Accessibility access.
 enum ClaudeDesktopLimits {
+    static var hasAccess: Bool { AXIsProcessTrusted() }
+
     static func requestAccess() -> Bool {
         AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
     }
