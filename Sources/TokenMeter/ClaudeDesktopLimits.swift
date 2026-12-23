@@ -4,15 +4,37 @@ import Foundation
 
 /// Reads the usage popover of the running Claude desktop application, with user-granted Accessibility access.
 enum ClaudeDesktopLimits {
-    static var hasAccess: Bool { AXIsProcessTrusted() }
+    private static let claudeBundleID = "com.anthropic.claudefordesktop"
 
-    static func requestAccess() -> Bool {
-        AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+    static var hasTargetedPermissions: Bool {
+        if #available(macOS 27.3, *) { return true }
+        return false
+    }
+
+    static var hasAccess: Bool { checkAccess(prompt: false) }
+
+    static func requestAccess() -> Bool { checkAccess(prompt: true) }
+
+    private static func checkAccess(prompt: Bool) -> Bool {
+        var options: [String: Any] = ["AXTrustedCheckOptionPrompt": prompt]
+        if hasTargetedPermissions {
+            // The public option was introduced in macOS 27.3; the build SDK
+            // may be older. Use the verified CFString value at runtime.
+            options["AXTrustedCheckOptionTargetBundleIdentifier"] = claudeBundleID
+        }
+        return AXIsProcessTrustedWithOptions(options as CFDictionary)
+    }
+
+    static func openPermissionSettings() {
+        let address = hasTargetedPermissions
+            ? "x-apple.systempreferences:com.apple.preference.security"
+            : "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        if let url = URL(string: address) { NSWorkspace.shared.open(url) }
     }
 
     static func read() -> LimitSnapshot? {
-        guard AXIsProcessTrusted(),
-              let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.anthropic.claudefordesktop").first else { return nil }
+        guard hasAccess,
+              let app = NSRunningApplication.runningApplications(withBundleIdentifier: claudeBundleID).first else { return nil }
         let root = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(root, 0.3)
         var queue = children(root, kAXWindowsAttribute)

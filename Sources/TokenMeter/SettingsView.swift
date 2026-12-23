@@ -178,59 +178,65 @@ struct TokenMeterSettingsView: View {
 
             Section(isKorean ? "Claude Code 한도" : "Claude Code limits") {
                 Toggle(isKorean ? "메뉴 막대 창에 표시" : "Show in menu bar panel", isOn: $showClaudeLimits)
-                Text(isKorean
-                     ? "연결 방법: Claude Code 연결을 누른 뒤 Claude Code 세션에서 첫 응답을 받으세요. 기존 상태줄 명령은 보존되며, 지원되는 구독의 한도는 응답 후 표시됩니다."
-                     : "Connect: Select Connect Claude Code, then get a first response in a Claude Code session. Your existing status line command is preserved; supported subscription limits appear after a response.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                HStack {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(limits.claudeBridgeInstalled
-                             ? (isKorean ? "CLI 상태줄 연결됨" : "CLI status line connected")
-                             : (isKorean ? "상태줄 연결이 필요합니다" : "Status line connection required"))
-                        Text(limits.claudeBridgeInstalled
-                             ? (isKorean ? "Claude Code 세션이 실행되면 한도가 갱신됩니다." : "Limits update while a Claude Code session is running.")
-                             : (isKorean ? "공식 상태줄 데이터로 세션·주간 한도를 읽습니다." : "Reads session and weekly limits from Claude Code's status line data."))
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if limits.claudeBridgeInstalled {
-                        Button(isKorean ? "연결 해제" : "Disconnect", role: .destructive) {
-                            showRemoveConfirmation = true
+                Picker(isKorean ? "연결 방식" : "Connection", selection: $readClaudeDesktop) {
+                    Text("CLI").tag(false)
+                    Text("Desktop").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: readClaudeDesktop) { _, _ in
+                    Task { await limits.refreshClaudeDesktop() }
+                }
+                if readClaudeDesktop {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label(limits.claudeDesktopHasAccess
+                                  ? (limits.claudeDesktopLive ? (isKorean ? "사용량 수신 중" : "Receiving usage") : (isKorean ? "사용량 패널 대기" : "Waiting for usage panel"))
+                                  : (isKorean ? "Claude 접근 권한 필요" : "Claude access required"),
+                                  systemImage: limits.claudeDesktopLive ? "checkmark.circle.fill" : "info.circle")
+                                .foregroundStyle(limits.claudeDesktopLive ? Color.green : Color.primary)
+                            Text(limits.claudeDesktopHasAccess
+                                 ? (isKorean ? "Claude 사이드바의 사용량을 열면 갱신됩니다." : "Open the usage panel in Claude to refresh.")
+                                 : (ClaudeDesktopLimits.hasTargetedPermissions
+                                    ? (isKorean ? "시스템 및 앱 보호 기능 오버라이드에서 + → Token Meter → 앱 선택 → Claude만 허용하세요." : "In System & App Protection Override, choose + → Token Meter → Choose Apps → Claude only.")
+                                    : (isKorean ? "시스템 설정의 손쉬운 사용에서 Token Meter를 허용하세요." : "Allow Token Meter in Accessibility settings.")))
+                                .font(.caption).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
-                    } else {
-                        Button(isKorean ? "Claude Code 연결" : "Connect Claude Code") {
-                            do {
-                                try limits.configureClaudeBridge()
-                                claudeError = nil
-                            } catch {
-                                claudeError = error.localizedDescription
+                        Spacer()
+                        if !limits.claudeDesktopHasAccess {
+                            Button(isKorean ? "권한 설정" : "Set up access") {
+                                if !ClaudeDesktopLimits.requestAccess() { ClaudeDesktopLimits.openPermissionSettings() }
+                                Task { await limits.refreshClaudeDesktop() }
                             }
                         }
                     }
-                }
-                if let claudeError {
-                    Text(localized(claudeError)).font(.caption).foregroundStyle(.red)
-                }
-                Toggle(isKorean ? "Claude 데스크톱 사용량 읽기" : "Read Claude Desktop usage", isOn: $readClaudeDesktop)
-                    .onChange(of: readClaudeDesktop) { _, enabled in
-                        if enabled { _ = ClaudeDesktopLimits.requestAccess() }
-                        Task { await limits.refreshClaudeDesktop() }
-                    }
-                if readClaudeDesktop {
-                    Text(isKorean ? "손쉬운 사용 권한을 허용한 뒤 Claude Code 사이드바의 사용량 패널을 열어 두세요. 표시된 한도만 읽으며 닫으면 마지막 확인 시간이 유지됩니다." : "Allow Accessibility access, then open the usage panel in the Claude Code sidebar. Only displayed limits are read; closing it preserves the last checked time.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Label(limits.claudeDesktopHasAccess
-                          ? (limits.claudeDesktopLive ? (isKorean ? "사용량 수신 중" : "Receiving usage") : (isKorean ? "권한 허용됨 · 사용량 패널 대기" : "Access granted · waiting for usage panel"))
-                          : (isKorean ? "손쉬운 사용 권한 필요" : "Accessibility access required"),
-                          systemImage: limits.claudeDesktopLive ? "checkmark.circle.fill" : "info.circle")
-                        .font(.caption).foregroundStyle(limits.claudeDesktopLive ? Color.green : Color.secondary)
-                    if !limits.claudeDesktopHasAccess {
-                        Button(isKorean ? "손쉬운 사용 권한 요청" : "Request Accessibility access") {
-                            _ = ClaudeDesktopLimits.requestAccess()
-                            Task { await limits.refreshClaudeDesktop() }
+                } else {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(limits.claudeBridgeInstalled
+                                 ? (isKorean ? "CLI 상태줄 연결됨" : "CLI status line connected")
+                                 : (isKorean ? "CLI 연결 필요" : "CLI connection required"))
+                            Text(isKorean ? "Claude Code가 첫 응답을 보내면 지원되는 구독 한도가 갱신됩니다." : "Supported subscription limits update after Claude Code responds.")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer()
+                        if limits.claudeBridgeInstalled {
+                            Button(isKorean ? "연결 해제" : "Disconnect", role: .destructive) { showRemoveConfirmation = true }
+                        } else {
+                            Button(isKorean ? "연결" : "Connect") {
+                                do {
+                                    try limits.configureClaudeBridge()
+                                    claudeError = nil
+                                } catch {
+                                    claudeError = error.localizedDescription
+                                }
+                            }
                         }
                     }
-                    Button(isKorean ? "지금 확인" : "Check now") { Task { await limits.refreshClaudeDesktop() } }
+                    if let claudeError {
+                        Text(localized(claudeError)).font(.caption).foregroundStyle(.red)
+                    }
                 }
                 if let snapshot = limits.displayedClaude {
                     Text(isKorean ? "마지막 데이터 \(snapshot.updatedAt, style: .relative)" : "Last data \(snapshot.updatedAt, style: .relative)")
@@ -409,7 +415,7 @@ struct UsageLimitsCompactView: View {
 
     private func emptyMessage(for provider: String, message: String?) -> String {
         if provider == "Claude" && readClaudeDesktop {
-            if !limits.claudeDesktopHasAccess { return isKorean ? "설정에서 손쉬운 사용 권한 허용" : "Allow Accessibility access in Settings" }
+            if !limits.claudeDesktopHasAccess { return isKorean ? "설정에서 Claude 접근 권한 허용" : "Allow Claude access in Settings" }
             return isKorean ? "Claude 데스크톱 사용량 패널을 열어 주세요" : "Open the Claude Desktop usage panel"
         }
         if provider == "Claude" && !limits.claudeBridgeInstalled {
