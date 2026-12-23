@@ -7,6 +7,9 @@ struct LimitWindow: Codable, Equatable, Identifiable, Sendable {
     var title: String
     var usedPercent: Double
     var resetsAt: Date?
+
+    var remainingPercent: Double { min(max(100 - usedPercent, 0), 100) }
+    func isExpired(at date: Date = Date()) -> Bool { resetsAt.map { $0 <= date } ?? false }
 }
 
 struct LimitSnapshot: Codable, Equatable, Sendable {
@@ -23,6 +26,7 @@ enum LimitPreference {
     static let codex = "showCodexLimits"
     static let claude = "showClaudeLimits"
     static let updates = "checkForUpdates"
+    static let claudeDesktop = "readClaudeDesktopLimits"
 }
 
 @Observable
@@ -39,6 +43,11 @@ final class LimitMonitor {
     var isCheckingUpdates = false
     var isCheckingCodex = false
     var claudeBridgeInstalled = false
+    var claudeDesktopSnapshot: LimitSnapshot?
+    var displayedClaude: LimitSnapshot? {
+        defaults.bool(forKey: LimitPreference.claudeDesktop) ? claudeDesktopSnapshot : claude
+    }
+    @ObservationIgnored private var desktopTask: Task<Void, Never>?
 
     @ObservationIgnored private let defaults = UserDefaults(suiteName: "com.lightframe.TokenMeter") ?? .standard
     @ObservationIgnored private var pollingTask: Task<Void, Never>?
@@ -60,6 +69,12 @@ final class LimitMonitor {
 
     func start() {
         guard pollingTask == nil else { return }
+        desktopTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.refreshClaudeDesktop()
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
         pollingTask = Task { [weak self] in
             guard let self else { return }
             while !Task.isCancelled {
@@ -76,10 +91,22 @@ final class LimitMonitor {
     }
 
     func refreshVisibleProviders() async {
+        refreshClaudeSnapshot()
+        await refreshClaudeDesktop()
         if enabled(LimitPreference.codex) {
             await refreshCodex()
         }
-        refreshClaudeSnapshot()
+    }
+
+    func refreshClaudeDesktop() async {
+        guard defaults.bool(forKey: LimitPreference.claudeDesktop), enabled(LimitPreference.claude) else {
+            claudeDesktopSnapshot = nil
+            return
+        }
+        if let snapshot = await Task.detached(priority: .utility, operation: { ClaudeDesktopLimits.read() }).value,
+           defaults.bool(forKey: LimitPreference.claudeDesktop) {
+            claudeDesktopSnapshot = snapshot
+        }
     }
 
     func refreshCodex() async {

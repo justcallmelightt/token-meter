@@ -1,4 +1,6 @@
 import SwiftUI
+import UserNotifications
+import AppKit
 
 @MainActor
 private enum SettingsDefaults {
@@ -9,8 +11,20 @@ struct TokenMeterSettingsView: View {
     @Bindable var limits: LimitMonitor
     @AppStorage(LimitPreference.codex, store: SettingsDefaults.shared) private var showCodexLimits = true
     @AppStorage(LimitPreference.claude, store: SettingsDefaults.shared) private var showClaudeLimits = true
+    @AppStorage(LimitPreference.claudeDesktop, store: SettingsDefaults.shared) private var readClaudeDesktop = false
     @AppStorage(LimitPreference.updates, store: SettingsDefaults.shared) private var checkForUpdates = true
     @AppStorage(AppLanguage.key, store: AppLanguage.defaults) private var selectedLanguage = ""
+    @AppStorage(CostEstimate.inputKey, store: SettingsDefaults.shared) private var estimateInput = CostEstimate.defaultInput
+    @AppStorage(CostEstimate.cachedKey, store: SettingsDefaults.shared) private var estimateCached = CostEstimate.defaultCached
+    @AppStorage(CostEstimate.outputKey, store: SettingsDefaults.shared) private var estimateOutput = CostEstimate.defaultOutput
+    @AppStorage(ActivityPreferences.notifications, store: SettingsDefaults.shared) private var activityNotifications = false
+    @AppStorage(ActivityPreferences.completionNotifications, store: SettingsDefaults.shared) private var notifyCompletion = true
+    @AppStorage(ActivityPreferences.approvalNotifications, store: SettingsDefaults.shared) private var notifyApproval = true
+    @AppStorage(ActivityPreferences.errorNotifications, store: SettingsDefaults.shared) private var notifyErrors = true
+    @AppStorage(ActivityPreferences.hooks, store: SettingsDefaults.shared) private var activityHooks = false
+    @State private var activityAuthorization: UNAuthorizationStatus?
+    @State private var activityPermissionError: String?
+    @State private var requestingActivityPermission = false
     @State private var claudeError: String?
     @State private var showRemoveConfirmation = false
 
@@ -28,6 +42,92 @@ struct TokenMeterSettingsView: View {
 
     var body: some View {
         Form {
+            Section("Activity") {
+                Toggle(isKorean ? "작업 상태 알림" : "Activity notifications", isOn: $activityNotifications)
+                    .onChange(of: activityNotifications) { _, enabled in
+                        if enabled { Task { await requestActivityAuthorization() } }
+                    }
+                if activityNotifications {
+                    if requestingActivityPermission {
+                        ProgressView(isKorean ? "알림 권한 확인 중" : "Checking notification permission")
+                            .controlSize(.small)
+                    } else {
+                        Text(activityPermissionMessage)
+                            .font(.caption)
+                            .foregroundStyle(activityAuthorization == .authorized ? Color.secondary : Color.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if activityAuthorization != .authorized {
+                            HStack {
+                                Button(isKorean ? "알림 설정 열기" : "Open notification settings") {
+                                    if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+                                        NSWorkspace.shared.open(url)
+                                    }
+                                }
+                                Spacer()
+                                Button(isKorean ? "다시 확인" : "Check again") {
+                                    Task { await requestActivityAuthorization() }
+                                }
+                            }
+                        }
+                    }
+                }
+                Group {
+                    Toggle(isKorean ? "작업 완료" : "Task completed", isOn: $notifyCompletion)
+                    Toggle(isKorean ? "승인 요청" : "Approval requested", isOn: $notifyApproval)
+                    Toggle(isKorean ? "작업 및 도구 오류" : "Task and tool errors", isOn: $notifyErrors)
+                }
+                .disabled(!activityNotifications)
+                Toggle(isKorean ? "수동 연결 Hook 이벤트 수신" : "Receive manually configured hooks", isOn: $activityHooks)
+                    .onChange(of: activityHooks) { _, _ in ActivityMonitor.shared.refresh() }
+                Text(isKorean ? "Hook 연결은 선택 사항입니다. 앱은 제공자 설정을 변경하지 않습니다. 공식 Hook의 command에 아래 실행 명령을 직접 등록할 수 있습니다." : "Hooks are optional. The app does not change provider settings. Register the command below in your provider's official command hook configuration.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if activityHooks {
+                    let executable = Bundle.main.executablePath ?? ""
+                    ForEach(["Codex", "Claude Code"], id: \.self) { provider in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(provider)
+                            Text("'" + executable.replacingOccurrences(of: "'", with: "'\"'\"'") + "' --activity-hook '" + provider + "'")
+                                .font(.caption.monospaced()).textSelection(.enabled)
+                        }
+                    }
+                    Text("PermissionRequest · PreToolUse · PostToolUse · Stop · Interrupt")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+
+            Section(isKorean ? "API 요금 환산" : "API price estimate") {
+                Text(isKorean
+                     ? "오늘의 로컬 토큰에 아래 단가를 적용한 가정값입니다. 실제 모델 구성·API 청구액·Codex 구독 비용과 다를 수 있습니다."
+                     : "A hypothetical value using today's local tokens and the rates below. It can differ from your actual models, API bill, and Codex subscription cost.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Text(isKorean ? "입력 / 100만" : "Input / 1M")
+                    Spacer()
+                    TextField("USD", value: $estimateInput, format: .number.precision(.fractionLength(0...4)))
+                        .frame(width: 80).multilineTextAlignment(.trailing)
+                }
+                HStack {
+                    Text(isKorean ? "캐시 입력 / 100만" : "Cached input / 1M")
+                    Spacer()
+                    TextField("USD", value: $estimateCached, format: .number.precision(.fractionLength(0...4)))
+                        .frame(width: 80).multilineTextAlignment(.trailing)
+                }
+                HStack {
+                    Text(isKorean ? "출력 / 100만" : "Output / 1M")
+                    Spacer()
+                    TextField("USD", value: $estimateOutput, format: .number.precision(.fractionLength(0...4)))
+                        .frame(width: 80).multilineTextAlignment(.trailing)
+                }
+                Text(isKorean
+                     ? "기본 단가: GPT-5.1-Codex의 공개 API 요금. 현재 사용 모델을 자동 판별하지 않습니다."
+                     : "Default rates: published GPT-5.1-Codex API prices. The active model is not detected automatically.")
+                    .font(.caption).foregroundStyle(.tertiary)
+                Link(isKorean ? "공식 요금 확인" : "Check official pricing",
+                     destination: URL(string: "https://developers.openai.com/api/docs/pricing")!)
+                    .font(.caption)
+            }
+
             Section(isKorean ? "업데이트" : "Updates") {
                 Toggle(isKorean ? "새 버전 자동 확인" : "Check for updates automatically", isOn: $checkForUpdates)
                 HStack {
@@ -111,7 +211,17 @@ struct TokenMeterSettingsView: View {
                 if let claudeError {
                     Text(localized(claudeError)).font(.caption).foregroundStyle(.red)
                 }
-                if let snapshot = limits.claude {
+                Toggle(isKorean ? "Claude 데스크톱 사용량 읽기" : "Read Claude Desktop usage", isOn: $readClaudeDesktop)
+                    .onChange(of: readClaudeDesktop) { _, enabled in
+                        if enabled { _ = ClaudeDesktopLimits.requestAccess() }
+                        Task { await limits.refreshClaudeDesktop() }
+                    }
+                if readClaudeDesktop {
+                    Text(isKorean ? "손쉬운 사용 권한을 허용한 뒤 Claude Code 사이드바의 사용량 패널을 열어 두세요. 표시된 한도만 읽으며 닫으면 마지막 확인 시간이 유지됩니다." : "Allow Accessibility access, then open the usage panel in the Claude Code sidebar. Only displayed limits are read; closing it preserves the last checked time.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button(isKorean ? "손쉬운 사용 권한 확인" : "Check Accessibility access") { _ = ClaudeDesktopLimits.requestAccess() }
+                }
+                if let snapshot = limits.displayedClaude {
                     Text(isKorean ? "마지막 데이터 \(snapshot.updatedAt, style: .relative)" : "Last data \(snapshot.updatedAt, style: .relative)")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -119,14 +229,18 @@ struct TokenMeterSettingsView: View {
 
             Section(isKorean ? "데이터 처리" : "Data access") {
                 Text(isKorean
-                     ? "Codex 한도는 Codex CLI app-server에서 읽습니다. Claude 한도는 Claude Code의 상태줄 입력을 이 Mac 안에 저장합니다. Token Meter는 세션 본문이나 인증 토큰을 저장하지 않습니다."
-                     : "Codex limits come from the Codex CLI app-server. Claude limits are copied from Claude Code status line input and kept on this Mac. Token Meter does not store session transcripts or authentication tokens.")
+                     ? "Codex 한도는 Codex CLI app-server에서 읽습니다. Claude 한도는 Claude Code의 상태줄 입력을 이 Mac 안에 저장합니다. 데스크톱 연동은 선택한 경우 사용량 패널의 한도를 읽습니다. Token Meter는 세션 본문이나 인증 토큰을 저장하지 않습니다."
+                     : "Codex limits come from the Codex CLI app-server. Claude limits are copied from Claude Code status line input and kept on this Mac. Optional Desktop integration reads limits from the usage panel. Token Meter does not store session transcripts or authentication tokens.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
+        .task { await refreshActivityAuthorization() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            Task { await refreshActivityAuthorization() }
+        }
         .formStyle(.grouped)
         .padding(.top, 10)
-        .frame(width: 470, height: 560)
+        .frame(width: 470, height: 650)
         .font(AppFont.regular(12))
         .onChange(of: checkForUpdates) { _, enabled in
             guard enabled else { return }
@@ -155,6 +269,44 @@ struct TokenMeterSettingsView: View {
         }
     }
 
+    private var activityPermissionMessage: String {
+        if let activityPermissionError { return activityPermissionError }
+        switch activityAuthorization {
+        case .authorized, .provisional:
+            return isKorean ? "macOS 알림 권한이 허용되어 있습니다." : "macOS notification permission is enabled."
+        case .denied:
+            return isKorean ? "macOS에서 알림이 차단되어 있습니다. 시스템 설정에서 Token Meter 알림을 허용해 주세요." : "macOS has blocked notifications. Allow Token Meter in System Settings."
+        case .notDetermined:
+            return isKorean ? "macOS 알림 권한이 필요합니다." : "macOS notification permission is required."
+        default:
+            return isKorean ? "알림 권한 상태를 확인할 수 없습니다." : "Notification permission status is unavailable."
+        }
+    }
+
+    private func refreshActivityAuthorization() async {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        activityAuthorization = settings.authorizationStatus
+        if settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional {
+            activityPermissionError = nil
+        }
+    }
+
+    private func requestActivityAuthorization() async {
+        guard !requestingActivityPermission else { return }
+        requestingActivityPermission = true
+        defer { requestingActivityPermission = false }
+        activityPermissionError = nil
+        await refreshActivityAuthorization()
+        if activityAuthorization == .notDetermined {
+            do {
+                _ = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+            } catch {
+                activityPermissionError = (isKorean ? "알림 권한 요청 실패: " : "Notification permission request failed: ") + error.localizedDescription
+            }
+            await refreshActivityAuthorization()
+        }
+    }
+
     private func localized(_ message: String) -> String {
         guard isKorean else {
             if message == "Codex CLI를 찾을 수 없습니다." { return "Codex CLI could not be found." }
@@ -170,11 +322,12 @@ struct UsageLimitsCompactView: View {
     let isKorean: Bool
     @AppStorage(LimitPreference.codex, store: SettingsDefaults.shared) private var showCodex = true
     @AppStorage(LimitPreference.claude, store: SettingsDefaults.shared) private var showClaude = true
+    @AppStorage(LimitPreference.claudeDesktop, store: SettingsDefaults.shared) private var readClaudeDesktop = false
 
     private var visibleProviders: [(String, LimitSnapshot?, String?)] {
         var providers: [(String, LimitSnapshot?, String?)] = []
         if showCodex { providers.append(("Codex", limits.codex, limits.codexMessage)) }
-        if showClaude { providers.append(("Claude", limits.claude, nil)) }
+        if showClaude { providers.append(("Claude", limits.displayedClaude, nil)) }
         return providers
     }
 
@@ -185,10 +338,11 @@ struct UsageLimitsCompactView: View {
                     VStack(alignment: .leading, spacing: 5) {
                         HStack {
                             Text(name).font(AppFont.semibold(10))
+                            Text(isKorean ? "남은 한도" : "Remaining").font(AppFont.regular(9)).foregroundStyle(.secondary)
                             Spacer()
                             if let snapshot {
-                                Text(snapshot.updatedAt, style: .time)
-                                    .font(AppFont.regular(9)).foregroundStyle(.tertiary)
+                                Text(isKorean ? "확인 \(snapshot.updatedAt, style: .time)" : "Checked \(snapshot.updatedAt, style: .time)")
+                                    .font(AppFont.regular(9)).foregroundStyle(.secondary)
                             }
                         }
                         if let snapshot, !snapshot.windows.isEmpty {
@@ -210,29 +364,42 @@ struct UsageLimitsCompactView: View {
     }
 
     private func quotaLine(_ window: LimitWindow) -> some View {
-        HStack(spacing: 7) {
-            Text(window.title).font(AppFont.medium(9)).foregroundStyle(.secondary)
-                .frame(width: 25, alignment: .leading)
-            GeometryReader { geometry in
-                Capsule().fill(.primary.opacity(0.08))
-                    .overlay(alignment: .leading) {
-                        Capsule().fill(.primary.opacity(0.45))
-                            .frame(width: geometry.size.width * window.usedPercent / 100)
+        TimelineView(.periodic(from: .now, by: 60)) { timeline in
+            let expired = window.isExpired(at: timeline.date)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 7) {
+                    Text(window.title).font(AppFont.medium(9)).foregroundStyle(.secondary)
+                        .frame(width: 25, alignment: .leading)
+                    GeometryReader { geometry in
+                        Capsule().fill(.primary.opacity(0.08))
+                            .overlay(alignment: .leading) {
+                                Capsule().fill(.primary.opacity(0.45))
+                                    .frame(width: expired ? 0 : geometry.size.width * window.remainingPercent / 100)
+                            }
+                    }.frame(height: 4)
+                    Text(expired ? "—" : "\(Int(window.remainingPercent.rounded()))%")
+                        .font(AppFont.semibold(9).monospacedDigit())
+                        .frame(width: 29, alignment: .trailing)
+                }
+                HStack {
+                    Spacer()
+                    if expired {
+                        Text(isKorean ? "초기화 후 데이터 대기" : "Waiting for post-reset data")
+                    } else if let reset = window.resetsAt {
+                        Text(reset.formatted(.dateTime.month(.abbreviated).day().hour().minute()))
+                        Text(isKorean ? "초기화" : "reset")
+                    } else {
+                        Text(isKorean ? "초기화 시각 미확인" : "Reset time unavailable")
                     }
-            }
-            .frame(height: 4)
-            Text("\(Int(window.usedPercent.rounded()))%")
-                .font(AppFont.semibold(9).monospacedDigit())
-                .frame(width: 29, alignment: .trailing)
-            if let reset = window.resetsAt {
-                Text(reset, style: .relative).font(AppFont.regular(8)).foregroundStyle(.tertiary)
-                    .lineLimit(1).frame(width: 47, alignment: .trailing)
-            }
+                }.font(AppFont.regular(8)).foregroundStyle(.secondary)
+            }.accessibilityElement(children: .combine)
         }
-        .accessibilityElement(children: .combine)
     }
 
     private func emptyMessage(for provider: String, message: String?) -> String {
+        if provider == "Claude" && readClaudeDesktop {
+            return isKorean ? "Claude 데스크톱 사용량 패널을 열어 주세요" : "Open the Claude Desktop usage panel"
+        }
         if provider == "Claude" && !limits.claudeBridgeInstalled {
             return isKorean ? "설정에서 Claude Code 연결" : "Connect Claude Code in Settings"
         }

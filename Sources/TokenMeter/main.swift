@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UserNotifications
 
 @main
 private struct TokenMeterEntryPoint {
@@ -7,6 +8,11 @@ private struct TokenMeterEntryPoint {
     static func main() {
         if CommandLine.arguments.dropFirst().first == "--claude-usage-bridge" {
             ClaudeStatuslineBridge.captureStatuslineInput()
+            return
+        }
+        if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--activity-hook",
+           ["Codex", "Claude Code"].contains(CommandLine.arguments[2]) {
+            ActivityHookBridge.capture(provider: CommandLine.arguments[2])
             return
         }
         TokenMeterApp.main()
@@ -25,6 +31,14 @@ private final class MeterPanel: NSPanel {
     override var canBecomeKey: Bool { true }
 }
 
+private final class MeterHostingView: NSHostingView<AnyView> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+private final class MeterScrollView: NSScrollView {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 @MainActor
 enum AppLanguage {
     static let key = "appLanguage"
@@ -39,7 +53,7 @@ enum AppLanguage {
 }
 
 @MainActor
-private final class TokenMeterDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+private final class TokenMeterDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate {
     private let meter = TokenMeter()
     private let limits = LimitMonitor.shared
     private var statusItem: NSStatusItem?
@@ -53,6 +67,7 @@ private final class TokenMeterDelegate: NSObject, NSApplicationDelegate, NSWindo
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        UNUserNotificationCenter.current().delegate = self
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         guard let button = item.button else { return }
         button.title = " " + meter.menuTitle
@@ -61,14 +76,33 @@ private final class TokenMeterDelegate: NSObject, NSApplicationDelegate, NSWindo
         statusItem = item
         updateStatusGauge()
         limits.start()
+        ActivityMonitor.shared.start()
 
         titleTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.updateTitle() }
         }
+        if CommandLine.arguments.contains("--show-panel") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                guard let self else { return }
+                NSApp.activate(ignoringOtherApps: true)
+                for window in NSApp.windows where window !== self.panel {
+                    window.orderOut(nil)
+                }
+                if self.panel?.isVisible != true { self.togglePanel() }
+            }
+        }
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                            willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .list, .sound]
     }
 
     private func updateTitle() {
-        statusItem?.button?.title = " " + meter.menuTitle
+        // Do not move the status item or panel while a click or drag is in progress.
+        guard NSEvent.pressedMouseButtons == 0 else { return }
+        let title = " " + meter.menuTitle
+        if statusItem?.button?.title != title { statusItem?.button?.title = title }
         updateStatusGauge()
         if panel?.isVisible == true { fitPanelToContent() }
     }
@@ -81,7 +115,7 @@ private final class TokenMeterDelegate: NSObject, NSApplicationDelegate, NSWindo
         let longWindow = windows.first(where: {
             $0.id.hasSuffix("-secondary") || $0.title.localizedCaseInsensitiveContains("7d")
         })
-        let percents = [shortWindow, longWindow].map { $0.map { Int($0.usedPercent.rounded()) } }
+        let percents = [shortWindow, longWindow].map { $0.flatMap { $0.isExpired() ? nil : Int($0.remainingPercent.rounded()) } }
         guard !hasRenderedGauge || percents != lastGaugePercents else { return }
         hasRenderedGauge = true
         lastGaugePercents = percents
@@ -141,6 +175,7 @@ private final class TokenMeterDelegate: NSObject, NSApplicationDelegate, NSWindo
 
     @objc private func togglePanel() {
         if panel?.isVisible == true {
+            meter.panelPresented = false
             panel?.orderOut(nil)
             return
         }
@@ -149,6 +184,7 @@ private final class TokenMeterDelegate: NSObject, NSApplicationDelegate, NSWindo
             let window = MeterPanel(contentRect: NSRect(x: 0, y: 0, width: 316, height: 342),
                                     styleMask: [.borderless, .nonactivatingPanel],
                                     backing: .buffered, defer: false)
+            window.becomesKeyOnlyIfNeeded = false
             window.isOpaque = false
             window.backgroundColor = .clear
             // The panel's rectangular shadow remains visible outside the rounded glass.
@@ -156,13 +192,19 @@ private final class TokenMeterDelegate: NSObject, NSApplicationDelegate, NSWindo
             window.level = .popUpMenu
             window.collectionBehavior = [.transient, .moveToActiveSpace]
             window.delegate = self
-            let hosting = NSHostingView(rootView: AnyView(MeterView(
+            let hosting = MeterHostingView(rootView: AnyView(MeterView(
                 meter: meter,
                 limits: limits,
-                openSettings: { [weak self] in self?.showSettings() }
+                openSettings: { [weak self] in self?.showSettings() },
+                onSectionChange: { [weak self] in
+                    DispatchQueue.main.async {
+                        self?.fitPanelToContent()
+                        self?.scrollPanelToTop()
+                    }
+                }
             ).frame(width: 316).fixedSize(horizontal: false, vertical: true)))
             hosting.sizingOptions = [.intrinsicContentSize]
-            let scrollView = NSScrollView()
+            let scrollView = MeterScrollView()
             scrollView.drawsBackground = false
             scrollView.borderType = .noBorder
             scrollView.hasVerticalScroller = true
@@ -204,12 +246,21 @@ private final class TokenMeterDelegate: NSObject, NSApplicationDelegate, NSWindo
             panel = window
         }
 
+        meter.panelPresented = true
         panel?.makeKeyAndOrderFront(nil)
         fitPanelToContent()
-        if let scrollView = panelScrollView {
-            scrollView.contentView.scroll(to: .zero)
-            scrollView.reflectScrolledClipView(scrollView.contentView)
-        }
+        scrollPanelToTop()
+    }
+
+    private func scrollPanelToTop() {
+        guard let scrollView = panelScrollView,
+              let document = scrollView.documentView else { return }
+        let clip = scrollView.contentView
+        let y = document.isFlipped
+            ? document.bounds.minY
+            : max(document.bounds.minY, document.bounds.maxY - clip.bounds.height)
+        clip.scroll(to: NSPoint(x: document.bounds.minX, y: y))
+        scrollView.reflectScrolledClipView(clip)
     }
 
     private func fitPanelToContent() {
@@ -220,17 +271,20 @@ private final class TokenMeterDelegate: NSObject, NSApplicationDelegate, NSWindo
         let measuredHeight = ceil(panelHostingView?.fittingSize.height ?? 342)
         let availableHeight = max(220, buttonFrame.minY - screenFrame.minY - 12)
         let height = min(max(342, measuredHeight), availableHeight)
-        panel.setContentSize(NSSize(width: 316, height: height))
-        if let hosting = panelHostingView {
-            hosting.frame = NSRect(x: 0, y: 0, width: 316, height: measuredHeight)
+        let documentFrame = NSRect(x: 0, y: 0, width: 316, height: measuredHeight)
+        if let hosting = panelHostingView, hosting.frame != documentFrame {
+            hosting.frame = documentFrame
         }
         let x = min(max(buttonFrame.midX - 158, screenFrame.minX + 8), screenFrame.maxX - 324)
-        panel.setFrameTopLeftPoint(NSPoint(x: x, y: buttonFrame.minY - 6))
+        let target = NSRect(x: x, y: buttonFrame.minY - 6 - height, width: 316, height: height)
+        if panel.frame != target {
+            panel.setFrame(target, display: true)
+        }
     }
 
     private func showSettings() {
         if settingsWindow == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 470, height: 560),
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 470, height: 650),
                                   styleMask: [.titled, .closable, .miniaturizable],
                                   backing: .buffered, defer: false)
             window.title = "Token Meter Settings"
@@ -244,6 +298,8 @@ private final class TokenMeterDelegate: NSObject, NSApplicationDelegate, NSWindo
     }
 
     func windowDidResignKey(_ notification: Notification) {
+        guard notification.object as? NSWindow === panel else { return }
+        meter.panelPresented = false
         panel?.orderOut(nil)
     }
 }
@@ -272,9 +328,12 @@ struct ViewedUsage: Codable, Equatable {
     var today: Usage
     var allTime: Usage
     var viewedAt: Date
+    var claudeToday: Usage? = nil
+
+    var codexToday: Usage { today - (claudeToday ?? Usage()) }
 
     func hasSameCounts(as other: ViewedUsage) -> Bool {
-        today == other.today && allTime == other.allTime
+        today == other.today && allTime == other.allTime && claudeToday == other.claudeToday
     }
 }
 
@@ -282,11 +341,13 @@ struct ViewedUsage: Codable, Equatable {
 @MainActor
 final class TokenMeter {
     var today = Usage()
+    var claudeToday: Usage?
     var allTime = Usage()
     var sessionCount = 0
     var lastUpdated: Date?
     var error: String?
     var isLoading = false
+    var panelPresented = false
 
     var menuTitle: String {
         if AppLanguage.isKorean {
@@ -301,7 +362,7 @@ final class TokenMeter {
     @ObservationIgnored private var scanCache: ScanCache?
 
     var currentUsage: ViewedUsage {
-        ViewedUsage(today: today, allTime: allTime, viewedAt: Date())
+        ViewedUsage(today: today, allTime: allTime, viewedAt: Date(), claudeToday: claudeToday)
     }
 
     func lastViewedUsage() -> ViewedUsage? {
@@ -339,14 +400,10 @@ final class TokenMeter {
     }
 
     func refresh() async {
-        if isLoading {
-            while isLoading {
-                try? await Task.sleep(for: .milliseconds(50))
-            }
-            return
-        }
+        guard !isLoading else { return }
         isLoading = true
         let previousCache = scanCache
+        async let claude = ClaudeUsageScanner.scan(now: Date())
         let result = await Task.detached(priority: .utility) { [root] in
             UsageScanner.scan(root: root, previous: previousCache)
         }.value
@@ -356,9 +413,13 @@ final class TokenMeter {
             }
             scanCache = newCache
         }
+        let claudeUsage = await claude
+        claudeToday = claudeUsage.today
         today = result.today
+        today.add(claudeUsage.today)
         allTime = result.allTime
-        sessionCount = result.count
+        allTime.add(claudeUsage.allTime)
+        sessionCount = result.count + claudeUsage.sessions
         error = result.error
         lastUpdated = Date()
         isLoading = false
@@ -377,8 +438,14 @@ private struct MeterView: View {
     let meter: TokenMeter
     let limits: LimitMonitor
     let openSettings: () -> Void
+    let onSectionChange: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(AppLanguage.key, store: AppLanguage.defaults) private var selectedLanguage = ""
+    @AppStorage(CostEstimate.inputKey, store: AppLanguage.defaults) private var estimateInput = CostEstimate.defaultInput
+    @AppStorage(CostEstimate.cachedKey, store: AppLanguage.defaults) private var estimateCached = CostEstimate.defaultCached
+    @AppStorage(CostEstimate.outputKey, store: AppLanguage.defaults) private var estimateOutput = CostEstimate.defaultOutput
+    @State private var showActivity = false
+    private let activity = ActivityMonitor.shared
     @State private var displayed: ViewedUsage?
     @State private var settled: ViewedUsage?
     @State private var isOpen = false
@@ -403,21 +470,15 @@ private struct MeterView: View {
                     .frame(height: 248)
             }
         }
-        .onAppear {
-            if NSApplication.shared.keyWindow?.isVisible == true {
+        .onChange(of: showActivity) { _, _ in onSectionChange() }
+        .onChange(of: meter.panelPresented, initial: true) { _, presented in
+            if presented {
                 openPresentation()
+            } else {
+                closePresentation()
             }
         }
-        .onDisappear {
-            closePresentation()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
-            guard (notification.object as? NSWindow)?.isVisible == true else { return }
-            openPresentation()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
-            closePresentation()
-        }
+        .onDisappear { closePresentation() }
         .onChange(of: meter.lastUpdated) { _, _ in
             guard isOpen && acceptingUpdates else { return }
             showCurrentUsage(for: openingID)
@@ -428,22 +489,31 @@ private struct MeterView: View {
     private func openPresentation() {
         guard !isOpen else { return }
         isOpen = true
-        acceptingUpdates = false
+        acceptingUpdates = true
         openingID += 1
         if var previous = meter.lastViewedUsage() {
             if !Calendar.current.isDateInToday(previous.viewedAt) {
                 previous.today = Usage()
+                previous.claudeToday = nil
                 previous.viewedAt = Date()
             }
             displayed = previous
             settled = previous
-        } else if meter.lastUpdated != nil, meter.error == nil {
-            let latestKnown = meter.currentUsage
-            displayed = latestKnown
-            settled = latestKnown
+        } else if meter.lastUpdated != nil {
+            displayed = meter.currentUsage
+            settled = displayed
         }
         let currentOpening = openingID
-        Task { await preparePresentation(for: currentOpening) }
+        // The startup scan already runs independently of the panel. An open
+        // panel observes its result even if the first scan is still in flight.
+        Task {
+            if meter.lastUpdated != nil {
+                try? await Task.sleep(for: .milliseconds(90))
+                guard isOpen, openingID == currentOpening else { return }
+                showCurrentUsage(for: currentOpening)
+            }
+            await meter.refresh()
+        }
     }
 
     @MainActor
@@ -460,43 +530,16 @@ private struct MeterView: View {
     }
 
     @MainActor
-    private func preparePresentation(for opening: Int) async {
-        await meter.refresh()
-        guard isOpen && openingID == opening else { return }
-
-        let latest = meter.currentUsage
-        guard meter.error == nil else {
-            displayed = latest
-            acceptingUpdates = true
-            return
-        }
-
-        var previous = settled ?? meter.lastViewedUsage() ?? latest
-        if !Calendar.current.isDate(previous.viewedAt, inSameDayAs: latest.viewedAt) {
-            previous.today = Usage()
-            previous.viewedAt = latest.viewedAt
-        }
-        displayed = previous
-        settled = previous
-
-        if previous.hasSameCounts(as: latest) {
-            acceptingUpdates = true
-            meter.rememberViewedUsage(previous)
-            return
-        }
-
-        // Let the previous value render before the wheels receive the new target.
-        try? await Task.sleep(for: .milliseconds(90))
-        guard isOpen && openingID == opening else { return }
-        acceptingUpdates = true
-        showCurrentUsage(for: opening)
-    }
-
-    @MainActor
     private func showCurrentUsage(for opening: Int) {
-        guard meter.error == nil else { return }
         let latest = meter.currentUsage
-        guard let displayed, !displayed.hasSameCounts(as: latest) else { return }
+        guard isOpen, openingID == opening else { return }
+        if displayed == nil {
+            displayed = latest
+            settled = latest
+            if meter.error == nil { meter.rememberViewedUsage(latest) }
+            return
+        }
+        guard displayed?.hasSameCounts(as: latest) == false else { return }
         self.displayed = latest
 
         Task {
@@ -505,7 +548,7 @@ private struct MeterView: View {
                   let displayed = self.displayed,
                   displayed.hasSameCounts(as: latest) else { return }
             settled = latest
-            meter.rememberViewedUsage(latest)
+            if meter.error == nil { meter.rememberViewedUsage(latest) }
         }
     }
 
@@ -523,7 +566,7 @@ private struct MeterView: View {
                         .font(AppFont.semibold(14))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
-                    Text(isKorean ? "로컬 Codex 사용량" : "Local Codex usage")
+                    Text(isKorean ? "로컬 토큰 사용량" : "Local token usage")
                     .font(AppFont.regular(11))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -546,7 +589,7 @@ private struct MeterView: View {
                 }
                 .buttonStyle(PressStyle())
                 .help(isKorean ? "설정" : "Settings")
-                Button { Task { await meter.refresh() } } label: {
+                Button { Task { async let usage: Void = meter.refresh(); await limits.refreshVisibleProviders(); await usage } } label: {
                     Image(systemName: "arrow.clockwise")
                     .font(AppFont.semibold(12))
                         .frame(width: 28, height: 28)
@@ -557,20 +600,84 @@ private struct MeterView: View {
             }
             .padding(.bottom, 20)
 
-            Text("TODAY").font(AppFont.semibold(10))
-                .tracking(1.6).foregroundStyle(.secondary)
+            HStack(spacing: 4) {
+                ForEach([false, true], id: \.self) { value in
+                    Button {
+                        showActivity = value
+                    } label: {
+                        Text(value ? "Activity" : "Overview")
+                            .font(AppFont.semibold(11))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 7)
+                            .background(.primary.opacity(showActivity == value ? 0.11 : 0), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(PressStyle())
+                    .accessibilityAddTraits(showActivity == value ? .isSelected : [])
+                }
+            }
+            .padding(3)
+            .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
+            .padding(.bottom, 12)
+
+            if showActivity {
+                ActivityListView(monitor: activity, ko: isKorean)
+            } else {
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                Button { showActivity = true } label: {
+                    HStack(spacing: 6) {
+                        ActivityStatusIndicator(status: activity.approvalCount > 0 ? .approval : (activity.activeCount > 0 ? .active : .unknown))
+                        Text(isKorean ? "최근 실행 \(activity.activeCount)개" : "\(activity.activeCount) recently active")
+                        Spacer()
+                        Text(activity.approvalCount > 0 ? (isKorean ? "승인 요청 \(activity.approvalCount)" : "\(activity.approvalCount) approval requests") : (isKorean ? "승인 요청 미관측" : "No observed requests"))
+                            .foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right")
+                    }
+                    .font(AppFont.medium(10))
+                }
+                .buttonStyle(PressStyle())
+            }
+            .padding(.bottom, 13)
+            Text("Today").font(AppFont.semibold(10))
+                .tracking(0.1).foregroundStyle(.secondary)
             HStack(alignment: .firstTextBaseline, spacing: 7) {
                 RollingCounter(value: shown.today.total, size: 38, font: AppFont.semibold(38))
                     .tracking(-1.6)
                 Text(isKorean ? "토큰" : "tokens").font(AppFont.regular(13)).foregroundStyle(.secondary)
             }
             .padding(.top, 3)
-            .padding(.bottom, 18)
+            .padding(.bottom, 8)
+
+            HStack(spacing: 6) {
+                Text(isKorean ? "Codex API 요금 추정" : "Codex API estimate")
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                Text(CostEstimate.dollars(for: shown.codexToday, input: estimateInput,
+                                          cached: estimateCached, output: estimateOutput),
+                     format: .currency(code: "USD"))
+                    .foregroundStyle(.primary)
+                    .monospacedDigit()
+            }
+            .font(AppFont.medium(11))
+            .padding(.top, 8)
+            .padding(.bottom, 10)
+            .accessibilityElement(children: .combine)
 
             HStack(spacing: 8) {
                 metric(isKorean ? "입력" : "Input", value: shown.today.input)
                 metric(isKorean ? "출력" : "Output", value: shown.today.output)
             }
+
+            HStack(spacing: 6) {
+                Text("Codex").font(AppFont.medium(11))
+                Text(shown.codexToday.total.formatted()).monospacedDigit()
+                Spacer(minLength: 4)
+                Text("Claude Code").font(AppFont.medium(11))
+                Text((shown.claudeToday?.total ?? 0).formatted()).monospacedDigit()
+            }
+            .font(AppFont.medium(10))
+            .foregroundStyle(.secondary)
+            .padding(.top, 8)
+            .accessibilityElement(children: .combine)
 
             UsageLimitsCompactView(limits: limits, isKorean: isKorean)
                 .padding(.top, 8)
@@ -625,13 +732,16 @@ private struct MeterView: View {
                     Text(isKorean ? "로컬 세션 \(meter.sessionCount)개" : "\(meter.sessionCount) local sessions")
                 }
                 Spacer()
-                if let date = meter.lastUpdated {
+                if meter.isLoading {
+                    Text(isKorean ? "갱신 중…" : "Refreshing…")
+                } else if let date = meter.lastUpdated {
                     Text(isKorean ? "업데이트 \(date, style: .time)" : "Updated \(date, style: .time)")
                 }
             }
             .font(AppFont.regular(10))
             .foregroundStyle(.tertiary)
             .padding(.top, 18)
+            }
         }
         .padding(20)
         .modifier(MeterGlassSurface(colorScheme: colorScheme))
@@ -816,7 +926,8 @@ private struct PressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .background(.primary.opacity(configuration.isPressed ? 0.1 : 0), in: RoundedRectangle(cornerRadius: 8))
-            .scaleEffect(reduceMotion ? 1 : (configuration.isPressed ? 0.94 : 1))
+            .scaleEffect(reduceMotion ? 1 : (configuration.isPressed ? 0.97 : 1))
+            .contentShape(Rectangle())
             .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.34, dampingFraction: 1), value: configuration.isPressed)
     }
 }
